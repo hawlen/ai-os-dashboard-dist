@@ -1,0 +1,33 @@
+name: validate
+on: [push, pull_request]
+
+jobs:
+  validate:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: all .ps1 parse
+        shell: pwsh
+        run: |
+          $errs = @()
+          Get-ChildItem -Recurse -Filter *.ps1 | ForEach-Object {
+            $e = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$e) | Out-Null
+            if ($e.Count) { $errs += "$($_.FullName): $($e[0].Message)" }
+          }
+          if ($errs) { $errs | ForEach-Object { Write-Error $_ }; exit 1 }
+          Write-Output 'all .ps1 parse OK'
+
+      - name: Pester tests
+        shell: powershell
+        run: |
+          # Tests use Pester 3.x/4.x syntax (space-separated 'Should Be'); pin a pre-5.0 Pester.
+          $p = Get-Module -ListAvailable Pester |
+                 Where-Object { $_.Version -lt [version]'5.0.0' } |
+                 Sort-Object Version -Descending | Select-Object -First 1
+          if ($p) { Import-Module $p.Path -Force; Write-Output ("Using Pester {0}" -f $p.Version) }
+          else { throw 'No pre-5.0 Pester available on the runner' }
+          $r = Invoke-Pester -Path tests -PassThru
+          Write-Output ("Passed={0} Failed={1}" -f $r.PassedCount, $r.FailedCount)
+          if ($r.FailedCount -gt 0) { exit 1 }
