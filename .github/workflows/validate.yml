@@ -30,4 +30,7 @@ jobs:
           else { throw 'No pre-5.0 Pester available on the runner' }
           $r = Invoke-Pester -Path tests -PassThru
           Write-Output ("Passed={0} Failed={1}" -f $r.PassedCount, $r.FailedCount)
-          if ($r.FailedCount -gt 0) { exit 1 }
+          # Force a deterministic exit code: some tests invoke native tools (git) that
+          # leave $LASTEXITCODE non-zero, which the powershell shell would otherwise
+          # propagate as a false step failure even when 0 tests failed.
+          if ($r.FailedCount -gt 0) { exit 1 } else { exit 0 }
