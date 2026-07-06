@@ -8,7 +8,8 @@ param(
     [string]$OutputPath = '',
     [switch]$NoOpen,
     [string]$TokenCachePath = '',
-    [switch]$SkipTokens
+    [switch]$SkipTokens,
+    [string]$VaultPath = ''
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'lib\Markdown.ps1')
@@ -16,6 +17,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'lib\Classify.ps1')
 . (Join-Path $PSScriptRoot 'lib\Drift.ps1')
 . (Join-Path $PSScriptRoot 'lib\Tokens.ps1')
+. (Join-Path $PSScriptRoot 'lib\Research.ps1')
 . (Join-Path $PSScriptRoot 'lib\Render.ps1')
 
 if ([string]::IsNullOrEmpty($OutputPath)) {
@@ -24,6 +26,7 @@ if ([string]::IsNullOrEmpty($OutputPath)) {
 if ([string]::IsNullOrEmpty($TokenCachePath)) {
     $TokenCachePath = Join-Path $PSScriptRoot 'tokencache.json'
 }
+if ([string]::IsNullOrEmpty($VaultPath)) { $VaultPath = Join-Path $env:USERPROFILE 'Documents\aia-research-archive' }
 
 $degraded = 0
 
@@ -121,12 +124,16 @@ if ($null -ne $tokenByProject) {
     catch { $degraded++ }
 }
 
+$research = $null
+try { $research = Get-ResearchVault -VaultPath $VaultPath } catch { $degraded++ }
+
 $model = [pscustomobject]@{
     GeneratedAt      = (Get-Date).ToString('yyyy-MM-dd HH:mm')
     Projects         = $sorted.ToArray()
     GlobalInventory  = $globalInventory
     GlobalTokenStats = $globalTokenStats
     DegradedCount    = $degraded
+    Research         = $research
 }
 
 $html = New-DashboardHtml -Model $model

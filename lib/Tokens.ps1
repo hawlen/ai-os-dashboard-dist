@@ -84,16 +84,18 @@ function Read-TranscriptTokenDays {
             }
             $slot = $days[$day][$model]
             $u = $msg.usage
-            if ($u.PSObject.Properties['input_tokens'] -and $null -ne $u.input_tokens) { $slot.In += [long]$u.input_tokens }
-            if ($u.PSObject.Properties['output_tokens'] -and $null -ne $u.output_tokens) { $slot.Out += [long]$u.output_tokens }
-            if ($u.PSObject.Properties['cache_read_input_tokens'] -and $null -ne $u.cache_read_input_tokens) { $slot.CacheR += [long]$u.cache_read_input_tokens }
-            if ($u.PSObject.Properties['cache_creation_input_tokens'] -and $null -ne $u.cache_creation_input_tokens) { $slot.CacheW += [long]$u.cache_creation_input_tokens }
+            # Read each usage field once (guarding missing/null), then fan the
+            # same values into the total bucket and -- for API-entrypoint lines
+            # -- the Api* bucket, instead of repeating the four guards twice.
+            $inTok = [long]0; $outTok = [long]0; $cacheRTok = [long]0; $cacheWTok = [long]0
+            if ($u.PSObject.Properties['input_tokens'] -and $null -ne $u.input_tokens) { $inTok = [long]$u.input_tokens }
+            if ($u.PSObject.Properties['output_tokens'] -and $null -ne $u.output_tokens) { $outTok = [long]$u.output_tokens }
+            if ($u.PSObject.Properties['cache_read_input_tokens'] -and $null -ne $u.cache_read_input_tokens) { $cacheRTok = [long]$u.cache_read_input_tokens }
+            if ($u.PSObject.Properties['cache_creation_input_tokens'] -and $null -ne $u.cache_creation_input_tokens) { $cacheWTok = [long]$u.cache_creation_input_tokens }
+            $slot.In += $inTok; $slot.Out += $outTok; $slot.CacheR += $cacheRTok; $slot.CacheW += $cacheWTok
             $slot.Msgs += 1
             if (Test-IsApiEntrypoint ([string]$obj.entrypoint)) {
-                if ($u.PSObject.Properties['input_tokens'] -and $null -ne $u.input_tokens) { $slot.ApiIn += [long]$u.input_tokens }
-                if ($u.PSObject.Properties['output_tokens'] -and $null -ne $u.output_tokens) { $slot.ApiOut += [long]$u.output_tokens }
-                if ($u.PSObject.Properties['cache_read_input_tokens'] -and $null -ne $u.cache_read_input_tokens) { $slot.ApiCacheR += [long]$u.cache_read_input_tokens }
-                if ($u.PSObject.Properties['cache_creation_input_tokens'] -and $null -ne $u.cache_creation_input_tokens) { $slot.ApiCacheW += [long]$u.cache_creation_input_tokens }
+                $slot.ApiIn += $inTok; $slot.ApiOut += $outTok; $slot.ApiCacheR += $cacheRTok; $slot.ApiCacheW += $cacheWTok
             }
         }
     } finally {

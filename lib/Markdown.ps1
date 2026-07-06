@@ -7,6 +7,21 @@ function Get-HtmlEscaped {
     return ((($Text -replace '&', '&amp;') -replace '<', '&lt;') -replace '>', '&gt;')
 }
 
+function Test-SafeHref {
+    param([string]$Url)
+    # Allowlist of schemes safe to place in an href. Anything carrying an
+    # explicit scheme outside this set (javascript:, data:, vbscript:, ...) is
+    # rejected so a poisoned memory-doc link can't smuggle script into the local
+    # dashboard. Schemeless URLs -- relative paths and #anchors -- are safe.
+    # The link regex already forbids whitespace in the URL (no tab/newline
+    # scheme-splitting bypass) and '&' is pre-escaped (no entity obfuscation),
+    # so a literal scheme prefix is the only vector this needs to catch.
+    if ([string]::IsNullOrEmpty($Url)) { return $false }
+    $u = $Url.Trim().ToLowerInvariant()
+    if ($u -match '^[a-z][a-z0-9+.-]*:') { return ($u -match '^(https?|obsidian|mailto):') }
+    return $true
+}
+
 function Convert-InlineMarkdown {
     param([string]$Text)
     $t = Get-HtmlEscaped $Text
@@ -14,7 +29,12 @@ function Convert-InlineMarkdown {
     $t = [regex]::Replace($t, '`([^`]+)`', '<code>$1</code>')
     $t = [regex]::Replace($t, '\[([^\]]+)\]\(([^)\s]+)\)', {
         param($m)
-        '<a href="' + ($m.Groups[2].Value -replace '"', '&quot;') + '">' + $m.Groups[1].Value + '</a>'
+        $url = $m.Groups[2].Value
+        if (Test-SafeHref $url) {
+            '<a href="' + ($url -replace '"', '&quot;') + '">' + $m.Groups[1].Value + '</a>'
+        } else {
+            $m.Groups[1].Value   # unsafe scheme -> render the link text only, no href
+        }
     })
     return $t
 }

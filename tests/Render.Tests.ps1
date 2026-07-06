@@ -219,6 +219,24 @@ Describe 'New-MoneyHeaderHtml' {
         $h | Should Match ([regex]::Escape('$70.00'))   # 100 - 30 = value captured on subscription
         $h | Should Match ([regex]::Escape('$100.00'))  # hypothetical worth (TotalCost) unchanged
     }
+    It 'labels hypothetical worth plainly when every model is priced' {
+        $h = New-MoneyHeaderHtml -TokenStats (New-TestMoney)   # HasUnknownModels = $false
+        $h | Should Match ([regex]::Escape('all @ API rates'))
+        $h | Should Not Match 'known models'
+    }
+    It 'qualifies the hypothetical-worth label when unknown models are present' {
+        $stats = New-TestMoney
+        $stats.HasUnknownModels = $true
+        $h = New-MoneyHeaderHtml -TokenStats $stats
+        # TotalCost excludes unpriced models, so "all @ API rates" would overstate.
+        $h | Should Match ([regex]::Escape('all known models @ API rates'))
+    }
+    It 'splits the token popover bar by subscription vs API percentages' {
+        # SubOut=3M / ApiOut=1M of 4M total -> subPct=75, apiPct=100-75=25.
+        $h = New-MoneyHeaderHtml -TokenStats (New-TestMoneyWithRealSpend)
+        $h | Should Match ([regex]::Escape('width:75%'))
+        $h | Should Match ([regex]::Escape('width:25%'))
+    }
 }
 
 Describe 'New-DashboardHtml tab shell' {
@@ -238,10 +256,202 @@ Describe 'New-DashboardHtml tab shell' {
         # a known v2 marker still present, now inside Overview
         $html | Should Match 'AI OS projects'
     }
-    It 'includes placeholder Explore and Research panes and the switch script' {
+    It 'includes the Explore pane and a setup-note Research pane and the switch script' {
         $html | Should Match ([regex]::Escape('id="tab-explore"'))
         $html | Should Match ([regex]::Escape('id="tab-research"'))
-        $html | Should Match 'coming in v3b'
+        $html | Should Match 'connect your vault'
         $html | Should Match 'data-tab'
+    }
+}
+
+Describe 'New-ObjectIndexJson' {
+    $model = [pscustomobject]@{
+        Projects = @(
+            [pscustomobject]@{ FolderName='C--proj'; RealPath='C:\proj'; Tier='AIOS'; PathVerified=$true
+                Stats=[pscustomobject]@{ Count=2; TotalMB=1.5; LastActivity=(Get-Date '2026-07-01') }
+                Drift=@([pscustomobject]@{ RelativePath='CLAUDE.md'; Verdict='modified'; LineDelta=42 })
+                MemoryDocs=@([pscustomobject]@{ Name='system_map.md' })
+                Inventory=[pscustomobject]@{ Skills=@(); Agents=@([pscustomobject]@{Name='executor';Model='sonnet'}); Plugins=@() }
+                TokenStats=[pscustomobject]@{ Models=@([pscustomobject]@{ Model='claude-opus-4-8'; Label='opus-4-8'; Out=[long]1200000; Cost=95.0 }) } }
+        )
+        GlobalInventory = [pscustomobject]@{ Skills=@('council-loop'); Agents=@([pscustomobject]@{Name='code-reviewer';Model=''}); Plugins=@('superpowers-marketplace') }
+    }
+    $json = New-ObjectIndexJson -Model $model
+    It 'emits valid JSON with the expected shape' {
+        $o = $json | ConvertFrom-Json
+        $o.tiers[0].projects[0].name | Should Be 'proj'
+        $o.tiers[0].projects[0].drift[0][0] | Should Be 'CLAUDE.md'
+        $o.tiers[0].projects[0].memory[0] | Should Be 'system_map.md'
+        $o.tiers[0].projects[0].usage[0][0] | Should Be 'claude-opus-4-8'
+        $o.global.skills[0] | Should Be 'council-loop'
+    }
+    It 'neutralizes </script> breakout' {
+        $m2 = [pscustomobject]@{ Projects=@([pscustomobject]@{ FolderName='x'; RealPath='C:\a</script><b>'; Tier='Misc'; PathVerified=$true; Stats=$null; Drift=$null; MemoryDocs=@(); Inventory=$null; TokenStats=$null }); GlobalInventory=[pscustomobject]@{Skills=@();Agents=@();Plugins=@()} }
+        $j = New-ObjectIndexJson -Model $m2
+        $j | Should Not Match '</script>'
+        ($j | Should Match ([regex]::Escape('<\/script')))
+        # Direct security-invariant guard: the emitted JSON must never contain a
+        # literal '</' -- the sequence that would break out of a <script> block.
+        # (The '<\/script' assertion above is what pins the replace mechanism:
+        # delete the replace and that literal disappears, failing that line.)
+        $j | Should Not Match ([regex]::Escape('</'))
+    }
+}
+
+Describe 'Explore tab Logical + palette emission' {
+    $model = [pscustomobject]@{
+        GeneratedAt='x'; Projects=@((New-TestProject 'AIOS')); GlobalInventory=(New-TestProject 'AIOS').Inventory
+        DegradedCount=0; GlobalTokenStats=$null
+    }
+    $html = New-DashboardHtml -Model $model
+    It 'embeds the object-index JSON script' {
+        $html | Should Match ([regex]::Escape('id="ai-os-index"'))
+        $html | Should Match ([regex]::Escape('type="application/json"'))
+    }
+    It 'emits the Explore tree, detail, search, and sub-toggle' {
+        $html | Should Match ([regex]::Escape('id="tree"'))
+        $html | Should Match ([regex]::Escape('id="exp-detail"'))
+        $html | Should Match 'exp-search'
+        $html | Should Match 'data-sub="logical"'
+        $html | Should Match 'data-sub="abstract"'
+    }
+    It 'wires Ctrl-F to the palette with preventDefault, not Ctrl-K' {
+        $html | Should Match "key.toLowerCase\(\)==='f'"
+        $html | Should Match 'preventDefault'
+        $html | Should Not Match "key.toLowerCase\(\)==='k'"
+    }
+    It 'keeps the Explore placeholder gone and Overview intact' {
+        $html | Should Not Match 'coming in v3b'
+        $html | Should Match ([regex]::Escape('id="tab-overview"'))
+        $html | Should Match 'AI OS projects'
+    }
+    It 'colors drift-verdict dots in the Explore CSS' {
+        $html | Should Match ([regex]::Escape('.d-modified{background:var(--yellow)'))
+    }
+    It 'seeds the tree from a real project id, not the mockup placeholder' {
+        $html | Should Match ([regex]::Escape("open.add('p:'+_p0.id)"))
+        $html | Should Not Match ([regex]::Escape('p:aios-dash'))
+    }
+}
+
+Describe 'Explore tab Abstract emission' {
+    $model = [pscustomobject]@{
+        GeneratedAt='x'; Projects=@((New-TestProject 'AIOS')); GlobalInventory=(New-TestProject 'AIOS').Inventory
+        DegradedCount=0; GlobalTokenStats=$null
+    }
+    $html = New-DashboardHtml -Model $model
+    It 'emits the canvas and the universe script' {
+        $html | Should Match ([regex]::Escape('id="uni"'))
+        $html | Should Match 'getContext'
+        $html | Should Match 'requestAnimationFrame'
+    }
+    It 'stays self-contained (no external assets)' {
+        $html | Should Not Match 'http://'
+        $html | Should Not Match 'https://'
+        $html | Should Not Match ([regex]::Escape('<script src'))
+        $html | Should Not Match ([regex]::Escape('<link'))
+    }
+}
+
+Describe 'Explore JS injection guards (regression)' {
+    # Locks in the v3b final-review security fix: dynamic values must be escaped
+    # before they reach innerHTML / an onclick JS-string. If a future edit drops
+    # escKey()/esc() from these sites, these emission assertions fail. Runtime
+    # behavior is proved separately by the adversarial headless-Chrome XSS test.
+    $js = Get-ExploreJs
+    It 'defines escKey and applies it to onclick keys' {
+        $js | Should Match 'function escKey'
+        $js | Should Match ([regex]::Escape('escKey(it[0])'))
+        $js | Should Match ([regex]::Escape('escKey(k)'))
+        $js | Should Match ([regex]::Escape("escKey('d:'+p.id+':'+d[0])"))
+        $js | Should Match ([regex]::Escape("escKey('gs:'+s)"))
+        $js | Should Match ([regex]::Escape("escKey('ga:'+a)"))
+    }
+    It 'escapes global-inventory names before innerHTML display' {
+        $js | Should Match ([regex]::Escape('esc(s)'))
+        $js | Should Match ([regex]::Escape('esc(a)'))
+    }
+}
+
+Describe 'New-ResearchPane' {
+    function New-TestResearch {
+        [pscustomobject]@{
+            Available = $true; VaultPath = 'C:\vault'; Reason = ''
+            Notes = @([pscustomobject]@{
+                Code='2026-07-01-ABC'; Title='sebastian | Ai & Income'; Uploader='sebastian'; Platform='instagram'
+                SourceUrl='https://www.instagram.com/reel/ABC/'; Date='2026-07-01'; CapturedAt='x'; Status='done'
+                Caption='Cool tool'; Transcript='transcript text'
+                Analysis=[pscustomobject]@{ WhatItIs='a framework'; WhyItMatters='matters'; HowItHelps='helps the dashboard'; NextStep='prototype it' }
+                Raw='# body' })
+            Masterminds = @()
+            Briefs = @()
+        }
+    }
+    It 'renders a note card with status, source link and featured analysis' {
+        $h = New-ResearchPane -Research (New-TestResearch)
+        $h | Should Match ([regex]::Escape('research-note'))
+        $h | Should Match 'helps the dashboard'
+        $h | Should Match 'prototype it'
+        $h | Should Match ([regex]::Escape('href="https://www.instagram.com/reel/ABC/"'))
+        $h | Should Match ([regex]::Escape('rstatus done'))
+    }
+    It 'renders the next-steps strip from done notes' {
+        New-ResearchPane -Research (New-TestResearch) | Should Match ([regex]::Escape('Next steps across your research'))
+    }
+    It 'escapes HTML in note fields (no raw injection)' {
+        $r = New-TestResearch; $r.Notes[0].Uploader = '<img src=x onerror=alert(1)>'
+        $h = New-ResearchPane -Research $r
+        $h | Should Not Match ([regex]::Escape('<img src=x onerror=alert(1)>'))
+        $h | Should Match ([regex]::Escape('&lt;img'))
+    }
+    It 'neutralizes an entity-obfuscated javascript scheme in the source link' {
+        $r = New-TestResearch; $r.Notes[0].SourceUrl = 'java&#115;cript:alert(document.domain)'
+        $h = New-ResearchPane -Research $r
+        $h | Should Not Match ([regex]::Escape('java&#115;cript:'))
+        $h | Should Match ([regex]::Escape('java&amp;#115;cript'))
+    }
+    It 'rejects a plain javascript source url (no link emitted)' {
+        $r = New-TestResearch; $r.Notes[0].SourceUrl = 'javascript:alert(1)'
+        (New-ResearchPane -Research $r) | Should Not Match ([regex]::Escape('href="javascript:'))
+    }
+    It 'shows a setup note when the vault is unavailable' {
+        $h = New-ResearchPane -Research ([pscustomobject]@{ Available=$false; VaultPath='C:\v'; Reason='vault path not found'; Notes=@(); Masterminds=@() })
+        $h | Should Match 'connect your vault'
+    }
+    It 'pins the latest daily brief above the notes, older briefs collapsed' {
+        $r = New-TestResearch
+        $r | Add-Member -NotePropertyName Briefs -NotePropertyValue @(
+            [pscustomobject]@{ Name='2026-07-06-brief'; Date='2026-07-06'; Title='Daily Brief - 2026-07-06'; Raw="# Daily Brief - 2026-07-06`n`n## Today's signal`n- NEWEST headline" },
+            [pscustomobject]@{ Name='2026-07-05-brief'; Date='2026-07-05'; Title='Daily Brief - 2026-07-05'; Raw="# Daily Brief - 2026-07-05`n`n## Today's signal`n- older headline" }
+        ) -Force
+        $h = New-ResearchPane -Research $r
+        $h | Should Match ([regex]::Escape('daily-brief'))
+        $h | Should Match 'NEWEST headline'
+        $h | Should Match ([regex]::Escape('Past briefs (1)'))
+        ($h.IndexOf('NEWEST headline')) | Should BeLessThan ($h.IndexOf('helps the dashboard'))  # brief precedes notes
+    }
+    It 'escapes HTML in a hostile brief body (no raw injection)' {
+        $r = New-TestResearch
+        $r | Add-Member -NotePropertyName Briefs -NotePropertyValue @(
+            [pscustomobject]@{ Name='2026-07-06-brief'; Date='2026-07-06'; Title='x'; Raw="# Daily Brief`n`n<img src=x onerror=alert(1)>" }
+        ) -Force
+        $h = New-ResearchPane -Research $r
+        $h | Should Not Match ([regex]::Escape('<img src=x onerror=alert(1)>'))
+        $h | Should Match ([regex]::Escape('&lt;img'))
+    }
+}
+
+Describe 'New-DashboardHtml research tab' {
+    $model = [pscustomobject]@{
+        GeneratedAt='x'; Projects=@((New-TestProject 'AIOS')); GlobalInventory=(New-TestProject 'AIOS').Inventory
+        DegradedCount=0; GlobalTokenStats=$null
+        Research=[pscustomobject]@{ Available=$false; VaultPath='C:\v'; Reason='vault path not found'; Notes=@(); Masterminds=@() }
+    }
+    $html = New-DashboardHtml -Model $model
+    It 'fills the research pane (placeholder gone) and keeps Overview/Explore' {
+        $html | Should Not Match ([regex]::Escape('Research &#8212; coming later.'))
+        $html | Should Match ([regex]::Escape('id="tab-research"'))
+        $html | Should Match ([regex]::Escape('id="tab-overview"'))
+        $html | Should Match ([regex]::Escape('id="ai-os-index"'))
     }
 }

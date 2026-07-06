@@ -57,3 +57,23 @@ Describe 'ConvertTo-DashHtml' {
         ConvertTo-DashHtml $md | Should Be "<pre><code>`nx`n</code></pre>"
     }
 }
+
+Describe 'ConvertTo-DashHtml link scheme safety' {
+    It 'drops the href for a javascript: link, rendering the text only' {
+        ConvertTo-DashHtml '[x](javascript:alert1)' | Should Be '<p>x</p>'
+    }
+    It 'drops the href for a data: link' {
+        ConvertTo-DashHtml '[x](data:text/html,evil)' | Should Be '<p>x</p>'
+    }
+    It 'drops the href for a vbscript: link' {
+        ConvertTo-DashHtml '[x](vbscript:msgbox)' | Should Be '<p>x</p>'
+    }
+    It 'keeps http, https and obsidian links as anchors' {
+        ConvertTo-DashHtml '[h](http://e)'          | Should Be '<p><a href="http://e">h</a></p>'
+        ConvertTo-DashHtml '[o](obsidian://open?x)' | Should Be '<p><a href="obsidian://open?x">o</a></p>'
+    }
+    It 'keeps schemeless relative and anchor links' {
+        ConvertTo-DashHtml '[r](./foo.md)' | Should Be '<p><a href="./foo.md">r</a></p>'
+        ConvertTo-DashHtml '[a](#sec)'     | Should Be '<p><a href="#sec">a</a></p>'
+    }
+}
