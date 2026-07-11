@@ -288,3 +288,148 @@ function Update-TokenCache {
     }
     return $result
 }
+
+# --- Time-bucketed usage for the "Usage over time" chart -----------------------
+# Recent minute-precision parse (for hourly/minute frames). Same shape as
+# Read-TranscriptTokenDays but keyed 'yyyy-MM-dd HH:mm' and bounded to >= Since.
+function Read-TranscriptTokenMinutes {
+    param([string]$Path, [datetime]$Since)
+    $mins = @{}
+    $seenIds = New-Object 'System.Collections.Generic.HashSet[string]'
+    $reader = New-Object System.IO.StreamReader($Path)
+    try {
+        while ($null -ne ($line = $reader.ReadLine())) {
+            if ($line.IndexOf('"usage"') -lt 0) { continue }
+            $obj = $null
+            try { $obj = ConvertFrom-Json -InputObject $line -ErrorAction Stop } catch { continue }
+            if ($null -eq $obj -or $obj.type -ne 'assistant') { continue }
+            $msg = $obj.message
+            if ($null -eq $msg -or $null -eq $msg.usage) { continue }
+            $model = [string]$msg.model
+            if (-not $model -or $model -eq '<synthetic>') { continue }
+            if (-not ($obj.PSObject.Properties['timestamp'] -and $obj.timestamp)) { continue }
+            $local = $null
+            try { $local = ([datetimeoffset]::Parse([string]$obj.timestamp)).ToLocalTime().DateTime } catch { continue }
+            if ($local -lt $Since) { continue }
+            if ($msg.PSObject.Properties['id'] -and $msg.id) { if (-not $seenIds.Add([string]$msg.id)) { continue } }
+            $key = $local.ToString('yyyy-MM-dd HH:mm')
+            if (-not $mins.ContainsKey($key)) { $mins[$key] = @{} }
+            if (-not $mins[$key].ContainsKey($model)) { $mins[$key][$model] = @{ Out = [long]0 } }
+            $u = $msg.usage
+            if ($u.PSObject.Properties['output_tokens'] -and $null -ne $u.output_tokens) {
+                $mins[$key][$model].Out += [long]$u.output_tokens
+            }
+        }
+    } finally { $reader.Close() }
+    return $mins
+}
+
+# Pure aggregator: turns per-day (+ optional per-minute) data into ordered bar
+# frames for each granularity. Usage metric = output tokens (matches the share bar).
+function Get-TokenBuckets {
+    param($Days, $Minutes, [datetime]$Now = (Get-Date))
+    if ($null -eq $Days)    { $Days = @{} }
+    if ($null -eq $Minutes) { $Minutes = @{} }
+
+    # fixed model order + colors, by all-time output (also the legend order)
+    $allOut = @{}
+    foreach ($d in @($Days.Keys)) { foreach ($m in @($Days[$d].Keys)) {
+        if (-not $allOut.ContainsKey($m)) { $allOut[$m] = [long]0 }
+        $allOut[$m] += [long]$Days[$d][$m].Out } }
+    $models = @($allOut.Keys | Sort-Object @{ Expression = { $allOut[$_] }; Descending = $true } | ForEach-Object {
+        [pscustomobject]@{ model = $_; label = (Get-ModelLabel $_); color = (Get-ModelColor $_) } })
+    # Distinct shade per model version: several versions of a family (e.g.
+    # opus-4-8/4-7/4-6) share the family hue from Get-ModelColor, which makes their
+    # stacked segments indistinguishable. Darken each repeat of a base colour by a
+    # step (also nudges the bright family hues toward the mid-lightness band).
+    $seen = @{}
+    foreach ($mo in $models) {
+        $base = $mo.color
+        if ($seen.ContainsKey($base)) {
+            $step = [int]$seen[$base]; $seen[$base] = $step + 1
+            $f = [math]::Max(0.4, 1.0 - 0.20 * $step)
+            $n = [Convert]::ToInt32($base.TrimStart('#'), 16)
+            $r = [int][math]::Round((($n -shr 16) -band 255) * $f)
+            $g = [int][math]::Round((($n -shr 8) -band 255) * $f)
+            $b = [int][math]::Round(($n -band 255) * $f)
+            $mo.color = ('#{0:x2}{1:x2}{2:x2}' -f $r, $g, $b)
+        } else { $seen[$base] = 1 }
+    }
+
+    function New-UsageBar {
+        param($Label, $ModelOut, $Models)
+        $total = [long]0
+        foreach ($m in @($ModelOut.Keys)) { $total += [long]$ModelOut[$m] }
+        $segs = New-Object System.Collections.ArrayList
+        foreach ($mo in $Models) {
+            if ($ModelOut.ContainsKey($mo.model) -and [long]$ModelOut[$mo.model] -gt 0) {
+                $o = [long]$ModelOut[$mo.model]
+                $pct = 0.0; if ($total -gt 0) { $pct = [math]::Round($o / [double]$total * 100, 1) }
+                [void]$segs.Add([pscustomobject]@{ model = $mo.model; label = $mo.label; color = $mo.color; out = $o; pct = $pct })
+            }
+        }
+        [pscustomobject]@{ label = $Label; total = $total; segs = @($segs.ToArray()) }
+    }
+    function Sum-Src { param($Keys, $Src)
+        $mo = @{}
+        foreach ($k in @($Keys)) { if ($Src.ContainsKey($k)) { foreach ($m in @($Src[$k].Keys)) {
+            if (-not $mo.ContainsKey($m)) { $mo[$m] = [long]0 }
+            $mo[$m] += [long]$Src[$k][$m].Out } } }
+        return $mo
+    }
+    # group source keys by a bucket key; returns @{ bucketKey -> @(sourceKeys) } + labels
+    function Build-Frame { param($SrcKeys, $Src, $KeyOf, $LabelOf, $Take)
+        $map = @{}; $lab = @{}
+        foreach ($sk in @($SrcKeys)) {
+            $bk = & $KeyOf $sk
+            if ($null -eq $bk) { continue }
+            if (-not $map.ContainsKey($bk)) { $map[$bk] = New-Object System.Collections.ArrayList; $lab[$bk] = (& $LabelOf $sk) }
+            [void]$map[$bk].Add($sk)
+        }
+        $ordered = @($map.Keys | Sort-Object -Descending | Select-Object -First $Take)
+        $bars = New-Object System.Collections.ArrayList
+        foreach ($bk in $ordered) { [void]$bars.Add((New-UsageBar $lab[$bk] (Sum-Src $map[$bk] $Src) $models)) }
+        return @($bars.ToArray())
+    }
+
+    # valid dated day keys (exclude the undated 0001-01-01 bucket for time views)
+    $validDays = @()
+    foreach ($d in @($Days.Keys)) {
+        if ($d -eq '0001-01-01') { continue }
+        $ok = $false; try { [void][datetime]::ParseExact($d, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture); $ok = $true } catch { }
+        if ($ok) { $validDays += $d }
+    }
+    $minKeys = @($Minutes.Keys)
+    $dt = { param($s) [datetime]::ParseExact($s, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture) }
+    $mdt = { param($s) [datetime]::ParseExact($s, 'yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture) }
+    $mon = @('Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec')
+
+    $frames = New-Object System.Collections.ArrayList
+    # all-time: one bar over every day (including undated)
+    [void]$frames.Add([pscustomobject]@{ id = 'alltime'; label = 'All-time';
+        bars = @((New-UsageBar 'All-time' (Sum-Src @($Days.Keys) $Days) $models)) })
+    # monthly (yyyy-MM), last 12
+    [void]$frames.Add([pscustomobject]@{ id = 'monthly'; label = 'Monthly';
+        bars = (Build-Frame $validDays $Days { param($s) $s.Substring(0,7) } { param($s) $d = & $dt $s; $mon[$d.Month-1] + ' ' + $d.Year } 12) })
+    # weekly (Monday of the week), last 12
+    [void]$frames.Add([pscustomobject]@{ id = 'weekly'; label = 'Weekly';
+        bars = (Build-Frame $validDays $Days {
+            param($s) $d = & $dt $s; $d.AddDays(-((([int]$d.DayOfWeek + 6) % 7))).ToString('yyyy-MM-dd')
+        } {
+            param($s) $d = & $dt $s; $mon2 = $d.AddDays(-((([int]$d.DayOfWeek + 6) % 7))); 'Wk ' + $mon[$mon2.Month-1] + ' ' + $mon2.Day
+        } 12) })
+    # daily, last 14
+    [void]$frames.Add([pscustomobject]@{ id = 'daily'; label = 'Daily';
+        bars = (Build-Frame $validDays $Days { param($s) $s } { param($s) $d = & $dt $s; $mon[$d.Month-1] + ' ' + $d.Day } 14) })
+    # hourly (yyyy-MM-dd HH), last 24 -- from minute data
+    [void]$frames.Add([pscustomobject]@{ id = 'hourly'; label = 'Hourly';
+        bars = (Build-Frame $minKeys $Minutes { param($s) $s.Substring(0,13) } { param($s) $s.Substring(11,2) + ':00' } 24) })
+    # minute, last 60 -- from minute data
+    [void]$frames.Add([pscustomobject]@{ id = 'minute'; label = 'Minute';
+        bars = (Build-Frame $minKeys $Minutes { param($s) $s } { param($s) $s.Substring(11,5) } 60) })
+
+    return [pscustomobject]@{
+        models = $models
+        frames = @($frames.ToArray())
+    }
+}

@@ -3,6 +3,8 @@ $repo = Split-Path -Parent $here
 . "$repo\lib\Markdown.ps1"
 . "$repo\lib\Tokens.ps1"
 . "$repo\lib\Render.ps1"
+. "$repo\lib\Brain.ps1"
+. "$repo\lib\BrainFonts.ps1"
 
 function New-TestProject {
     param([string]$Tier)
@@ -262,6 +264,16 @@ Describe 'New-DashboardHtml tab shell' {
         $html | Should Match 'connect your vault'
         $html | Should Match 'data-tab'
     }
+    It 'includes the additive Universe tab, pane, and engine' {
+        $html | Should Match 'data-tab="universe"'
+        $html | Should Match ([regex]::Escape('id="tab-universe"'))
+        $html | Should Match 'univStage'
+    }
+    It 'leaves the base tabs intact (additive, not a replacement)' {
+        $html | Should Match 'data-tab="overview"'
+        $html | Should Match 'data-tab="explore"'
+        $html | Should Match 'data-tab="research"'
+    }
 }
 
 Describe 'New-ObjectIndexJson' {
@@ -453,5 +465,81 @@ Describe 'New-DashboardHtml research tab' {
         $html | Should Match ([regex]::Escape('id="tab-research"'))
         $html | Should Match ([regex]::Escape('id="tab-overview"'))
         $html | Should Match ([regex]::Escape('id="ai-os-index"'))
+    }
+}
+
+Describe 'Universe pane emits the real brain model + fonts' {
+    $model = [pscustomobject]@{
+        GeneratedAt='x'; Projects=@((New-TestProject 'AIOS')); GlobalInventory=(New-TestProject 'AIOS').Inventory
+        DegradedCount=0; GlobalTokenStats=$null
+    }
+    $html = New-DashboardHtml -Model $model
+    It 'embeds the brain model JSON and the spine' {
+        $html | Should Match ([regex]::Escape('id="univ-brain"'))
+        $html | Should Match ([regex]::Escape('type="application/json"'))
+        $html | Should Match '"cls":"spine"'
+        $html | Should Match ([regex]::Escape('spine:manifest'))
+    }
+    It 'embeds the fonts' { $html | Should Match '@font-face' }
+    It 'keeps the base tabs intact' { $html | Should Match 'data-tab="overview"' }
+    It 'never lets the brain JSON break out of its script tag' {
+        $brainScript = [regex]::Match($html, '<script type="application/json" id="univ-brain">(.*?)</script>', 'Singleline').Groups[1].Value
+        $brainScript | Should Not Match ([regex]::Escape('</'))
+    }
+}
+
+Describe 'Get-TokenBuckets' {
+    $Days = @{
+        '2026-06-10' = @{ 'claude-opus-4-8' = @{ Out = [long]300000 }; 'claude-sonnet-5' = @{ Out = [long]100000 } }
+        '2026-07-05' = @{ 'claude-opus-4-8' = @{ Out = [long]500000 }; 'claude-fable-5' = @{ Out = [long]500000 } }
+    }
+    $b = Get-TokenBuckets -Days $Days -Minutes @{} -Now ([datetime]'2026-07-06')
+    It 'orders models by all-time output and colours them' {
+        $b.models[0].model | Should Be 'claude-opus-4-8'
+        $b.models[0].color | Should Be '#e0af68'
+    }
+    It 'produces all six granularity frames in order' {
+        (@($b.frames) | ForEach-Object { $_.id }) -join ',' | Should Be 'alltime,monthly,weekly,daily,hourly,minute'
+    }
+    It 'renders all-time as a single bar summing every model' {
+        @($b.frames[0].bars).Count | Should Be 1
+        $b.frames[0].bars[0].total | Should Be 1400000
+    }
+    It 'buckets months with per-model shares that sum to 100' {
+        $jul = @($b.frames[1].bars | Where-Object { $_.label -eq 'Jul 2026' })[0]
+        $jul.total | Should Be 1000000
+        ($jul.segs | Measure-Object -Property pct -Sum).Sum | Should Be 100
+    }
+    It 'leaves hourly/minute empty without minute data' {
+        @((@($b.frames | Where-Object { $_.id -eq 'hourly' })[0]).bars).Count | Should Be 0
+    }
+}
+
+Describe 'New-UsageTimeframesHtml' {
+    $Days = @{ '2026-07-05' = @{ 'claude-opus-4-8' = @{ Out = [long]500000 }; 'claude-fable-5' = @{ Out = [long]500000 } } }
+    $b = Get-TokenBuckets -Days $Days -Minutes @{} -Now ([datetime]'2026-07-06')
+    $html = New-UsageTimeframesHtml -Buckets $b
+    It 'renders the toggle, a tab per frame, legend and coloured segments' {
+        $html | Should Match 'Usage over time'
+        $html | Should Match 'uf-toggle'
+        $html | Should Match 'data-frame="alltime"'
+        $html | Should Match 'data-frame="minute"'
+        $html | Should Match 'uf-seg'
+        $html | Should Match ([regex]::Escape('background:#e0af68'))
+    }
+    It 'returns an empty string for null buckets' {
+        New-UsageTimeframesHtml -Buckets $null | Should Be ''
+    }
+}
+
+Describe 'New-DashboardHtml usage-over-time section' {
+    It 'includes the usage-over-time chart when UsageTimeframes is present' {
+        $days = @{ '2026-07-05' = @{ 'claude-opus-4-8' = @{ Out = [long]500000 } } }
+        $model = [pscustomobject]@{
+            GeneratedAt = 'x'; Projects = @(); GlobalInventory = [pscustomobject]@{ Skills=@(); Agents=@(); Plugins=@() }
+            DegradedCount = 0; GlobalTokenStats = (New-TestTokenStats)
+            UsageTimeframes = (Get-TokenBuckets -Days $days -Minutes @{} -Now ([datetime]'2026-07-06'))
+        }
+        New-DashboardHtml -Model $model | Should Match 'id="usage-frames"'
     }
 }

@@ -58,6 +58,23 @@ a { color:var(--blue); text-decoration:none; }
 .share-seg { height:8px; }
 .legend-item { margin-right:10px; white-space:nowrap; }
 .usage-note { color:var(--faint); font-size:11px; margin-bottom:16px; }
+.uf { margin:4px 0 18px; }
+.uf-legend { display:flex; flex-wrap:wrap; gap:12px; margin-bottom:8px; font-size:12px; color:var(--dim); }
+.uf-key { display:inline-flex; align-items:center; gap:6px; }
+.uf-dot { width:10px; height:10px; border-radius:3px; display:inline-block; }
+.uf-toggle { display:flex; gap:3px; background:var(--card2); border-radius:8px; padding:3px; margin-bottom:12px; flex-wrap:wrap; }
+.uf-tab { background:none; border:0; color:var(--dim); font:inherit; font-size:12px; padding:5px 12px; border-radius:6px; cursor:pointer; }
+.uf-tab.on { background:var(--card); color:var(--white); }
+.uf-frame { display:none; }
+.uf-frame.on { display:block; }
+.uf-empty { color:var(--faint); font-size:12px; padding:12px 0; }
+.uf-bar { display:flex; align-items:center; gap:10px; margin:5px 0; }
+.uf-lab { flex:0 0 82px; text-align:right; font-family:Consolas,monospace; font-size:11px; color:var(--dim); }
+.uf-track { flex:1; min-width:0; }
+.uf-fill { display:flex; gap:2px; height:16px; border-radius:4px; overflow:hidden; min-width:2px; }
+.uf-seg { height:16px; }
+.uf-seg:hover { filter:brightness(1.15); }
+.uf-tot { flex:0 0 auto; font-family:Consolas,monospace; font-size:11px; color:var(--faint); min-width:52px; }
 .token-table { width:100%; border-collapse:collapse; font-family:Consolas,monospace; font-size:12px; margin-top:4px; }
 .token-table th { color:var(--faint); font-weight:normal; text-align:right; padding:1px 6px; }
 .token-table th:first-child, .token-table td:first-child { text-align:left; }
@@ -807,10 +824,14 @@ function New-DashboardHtml {
     [void]$sb.AppendLine('<button class="on" data-tab="overview">Overview</button>')
     [void]$sb.AppendLine('<button data-tab="explore">Explore</button>')
     [void]$sb.AppendLine('<button data-tab="research">Research</button>')
+    [void]$sb.AppendLine('<button data-tab="universe">Universe</button>')
     [void]$sb.AppendLine('</nav>')
     [void]$sb.AppendLine('<div class="tab-pane on" id="tab-overview">')
     if ($null -ne $Model.GlobalTokenStats) {
         [void]$sb.AppendLine((New-UsagePanelHtml -TokenStats $Model.GlobalTokenStats))
+    }
+    if ($null -ne $Model.PSObject.Properties['UsageTimeframes'] -and $null -ne $Model.UsageTimeframes) {
+        [void]$sb.AppendLine((New-UsageTimeframesHtml -Buckets $Model.UsageTimeframes))
     }
     [void]$sb.AppendLine((New-InventoryHtml -Inventory $Model.GlobalInventory -Title 'Global skills, agents &amp; plugins'))
     [void]$sb.AppendLine('<div class="section-title">AI OS projects</div>')
@@ -862,11 +883,333 @@ function New-DashboardHtml {
     [void]$sb.AppendLine('<div class="tab-pane" id="tab-research">')
     [void]$sb.AppendLine((New-ResearchPane -Research $Model.Research))
     [void]$sb.AppendLine('</div>')
+    [void]$sb.AppendLine('<div class="tab-pane" id="tab-universe">')
+    [void]$sb.AppendLine((New-UniversePane -Model $Model))
+    [void]$sb.AppendLine('</div>')
     [void]$sb.AppendLine('<script>')
     [void]$sb.AppendLine(@'
 document.querySelector('.tabs').addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;var t=b.dataset.tab;var i;var btns=document.querySelectorAll('.tabs button');for(i=0;i<btns.length;i++){btns[i].classList.toggle('on',btns[i].dataset.tab===t);}var panes=document.querySelectorAll('.tab-pane');for(i=0;i<panes.length;i++){panes[i].classList.toggle('on',panes[i].id==='tab-'+t);}});
 '@)
     [void]$sb.AppendLine('</script>')
     [void]$sb.AppendLine('</body></html>')
+    return $sb.ToString()
+}
+
+function New-UniversePane {
+    # Additive "Universe" tab: a floating-panel mission-control around a 3D node
+    # brain. Self-contained; all CSS scoped under #tab-universe, all ids univ*,
+    # engine in an IIFE. Data is the representative AI OS taxonomy (real Collect/
+    # Drift wiring is the deeper v4 step). Never touches other tabs.
+    param($Model)
+    $brain = Get-BrainModel -Instance $Model
+    $brainJson = $brain | ConvertTo-Json -Depth 30 -Compress
+    # Same double-replace guard as New-ObjectIndexJson: ConvertTo-Json (PS 5.1)
+    # always JSON-escapes a bare '<' to <, so a literal '</' never survives
+    # serialization today -- the first replace targets the escaped form PowerShell
+    # actually emits; the second is defense-in-depth against a literal '<' ever
+    # reaching this string. Both guarantee the result is safe to inline in a
+    # <script> block.
+    $brainJson = ($brainJson -replace '\\u003c/', '<\/') -replace '</', '<\/'
+    $fontCss = Get-BrainFontCss
+    return (@'
+<style>
+'@ + $fontCss + @'
+</style>
+<style>
+#tab-universe .univ-stage{position:relative;height:74vh;min-height:520px;border:1px solid var(--line);
+  border-radius:12px;overflow:hidden;background:radial-gradient(circle at 50% 42%,#101726 0%,#0a0e18 68%,#080a11 100%);}
+#tab-universe canvas{position:absolute;inset:0;width:100%;height:100%;cursor:grab;touch-action:none;display:block;}
+#tab-universe canvas.grab{cursor:grabbing;}
+#tab-universe .univ-hint{position:absolute;left:14px;bottom:10px;font:11px Consolas,monospace;color:var(--faint);pointer-events:none;z-index:2;}
+#tab-universe .univ-dock{position:absolute;top:12px;left:50%;transform:translateX(-50%);display:flex;gap:5px;
+  background:rgba(16,22,34,.74);border:1px solid var(--line);border-radius:9px;padding:4px;z-index:6;}
+#tab-universe .univ-dock button{background:none;border:0;color:var(--dim);font:11px Consolas,monospace;padding:5px 10px;border-radius:6px;cursor:pointer;}
+#tab-universe .univ-dock button.off{opacity:.38;}
+#tab-universe .univ-dock button:hover{color:var(--white);}
+#tab-universe .univ-pan{position:absolute;width:210px;background:rgba(20,27,40,.92);border:1px solid var(--line);
+  border-radius:10px;z-index:5;box-shadow:0 12px 34px rgba(0,0,0,.42);font-size:12px;}
+#tab-universe .univ-pan-head{display:flex;align-items:center;gap:6px;padding:8px 10px;cursor:move;border-bottom:1px solid var(--line);user-select:none;}
+#tab-universe .univ-pan-head .t{font:10px Consolas,monospace;letter-spacing:.13em;text-transform:uppercase;color:var(--faint);flex:1;}
+#tab-universe .univ-pan-head button{background:none;border:0;color:var(--dim);cursor:pointer;font-size:12px;line-height:1;padding:2px 5px;border-radius:4px;}
+#tab-universe .univ-pan-head button:hover{color:var(--white);background:var(--card2);}
+#tab-universe .univ-pan-body{padding:10px 12px;max-height:44vh;overflow:auto;scrollbar-width:thin;scrollbar-color:rgba(120,140,170,.32) transparent;}
+#tab-universe .univ-pan-body::-webkit-scrollbar{width:6px;height:6px;}
+#tab-universe .univ-pan-body::-webkit-scrollbar-track{background:transparent;}
+#tab-universe .univ-pan-body::-webkit-scrollbar-thumb{background:rgba(120,140,170,.26);border-radius:6px;}
+#tab-universe .univ-pan-body::-webkit-scrollbar-thumb:hover{background:rgba(150,172,205,.5);}
+#tab-universe .univ-pan.collapsed .univ-pan-body{display:none;}
+#tab-universe .univ-pan.hidden{display:none;}
+#tab-universe .univ-seg{display:flex;gap:3px;background:var(--card2);border-radius:7px;padding:3px;margin-bottom:8px;}
+#tab-universe .univ-seg button{flex:1;background:none;border:0;color:var(--dim);font:11px Consolas,monospace;padding:5px;border-radius:5px;cursor:pointer;}
+#tab-universe .univ-seg button.on{background:var(--card);color:var(--white);}
+#tab-universe .univ-btn{background:var(--card2);border:1px solid var(--line);color:var(--dim);font:11px Consolas,monospace;
+  padding:5px 9px;border-radius:6px;cursor:pointer;margin:0 4px 4px 0;}
+#tab-universe .univ-btn.on{color:var(--white);border-color:var(--blue);}
+#tab-universe .univ-lay{display:flex;align-items:center;gap:8px;padding:3px 0;color:var(--dim);cursor:pointer;}
+#tab-universe .univ-lay:hover{color:var(--text);}
+#tab-universe .univ-lay.off{opacity:.35;}
+#tab-universe .univ-lay .sw{width:10px;height:10px;border-radius:50%;flex:none;box-shadow:0 0 8px currentColor;}
+#tab-universe .univ-lay .ct{margin-left:auto;font:10px Consolas,monospace;color:var(--faint);}
+#tab-universe .univ-sub{font:9px Consolas,monospace;letter-spacing:.14em;text-transform:uppercase;color:var(--faint);margin:10px 0 6px;}
+#tab-universe .univ-prov{display:flex;align-items:center;gap:8px;padding:2px 0;color:var(--dim);font-size:11px;}
+#tab-universe .univ-prov .mk{width:12px;height:12px;border-radius:50%;flex:none;background:#39405c;}
+#tab-universe .univ-prov .mk.added{background:#2a2f45;box-shadow:0 0 0 2px #f4f7ff;}
+#tab-universe .univ-prov .mk.modified{background:#2a2f45;box-shadow:0 0 0 2px var(--yellow);}
+#tab-universe .univ-row{display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px solid var(--line);}
+#tab-universe .univ-row .k{color:var(--dim);} #tab-universe .univ-row .v{font-family:Consolas,monospace;color:var(--text);}
+#tab-universe .univ-note{font-size:11px;color:var(--faint);line-height:1.55;margin-top:10px;}
+#tab-universe .univ-dname{font-size:17px;font-weight:600;color:var(--white);margin:2px 0 6px;}
+#tab-universe .univ-dcat{font:10px Consolas,monospace;letter-spacing:.1em;text-transform:uppercase;color:var(--dim);display:flex;align-items:center;gap:7px;}
+#tab-universe .univ-dcat .sw{width:8px;height:8px;border-radius:50%;}
+#tab-universe .univ-chips{display:flex;gap:8px;flex-wrap:wrap;}
+#tab-universe .univ-chip{display:flex;flex-direction:column;gap:2px;padding:6px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card2);}
+#tab-universe .univ-chip .n{font:15px Consolas,monospace;color:var(--white);}
+#tab-universe .univ-chip .l{font-size:9px;letter-spacing:.09em;text-transform:uppercase;color:var(--faint);}
+</style>
+<div class="univ-stage" id="univStage">
+  <script type="application/json" id="univ-brain">
+'@ + $brainJson + @'
+</script>
+  <canvas id="univCv"></canvas>
+  <div class="univ-dock" id="univDock">
+    <button data-p="univControls">Controls</button>
+    <button data-p="univLegend">Legend</button>
+    <button data-p="univInspect">Inspector</button>
+    <button data-p="univStats">Stats</button>
+  </div>
+  <div class="univ-pan" id="univControls"><div class="univ-pan-head"><span class="t">Controls</span><button data-act="collapse" title="collapse">&#9662;</button><button data-act="close" title="close">&#10005;</button></div><div class="univ-pan-body" id="univControlsB"></div></div>
+  <div class="univ-pan" id="univLegend"><div class="univ-pan-head"><span class="t">Legend</span><button data-act="collapse" title="collapse">&#9662;</button><button data-act="close" title="close">&#10005;</button></div><div class="univ-pan-body" id="univLegendB"></div></div>
+  <div class="univ-pan" id="univInspect"><div class="univ-pan-head"><span class="t">Inspector</span><button data-act="collapse" title="collapse">&#9662;</button><button data-act="close" title="close">&#10005;</button></div><div class="univ-pan-body" id="univInspectB"></div></div>
+  <div class="univ-pan" id="univStats"><div class="univ-pan-head"><span class="t">Stats</span><button data-act="collapse" title="collapse">&#9662;</button><button data-act="close" title="close">&#10005;</button></div><div class="univ-pan-body" id="univStatsB"></div></div>
+  <div class="univ-hint">drag to rotate &#183; scroll to zoom &#183; click a node &#183; drag panel headers to move &#183; toolbar toggles panels</div>
+</div>
+<script>
+(function(){
+  "use strict";
+  var RM=matchMedia("(prefers-reduced-motion:reduce)").matches;
+  var $=function(id){return document.getElementById(id);};
+  function hexA(hex,a){var h=hex.replace("#","");var n=parseInt(h,16);a=Math.max(0,Math.min(1,a));
+    return "rgba("+((n>>16)&255)+","+((n>>8)&255)+","+(n&255)+","+a.toFixed(3)+")";}
+  // ---- consume the real brain model emitted by New-UniversePane (data-driven) ----
+  var ROOT=JSON.parse($("univ-brain").textContent);   // {nodes,edges} with spine/growth/commons
+  var RSZ={spine:9,growth:5.4,commons:13};
+  var KCOL={memory:"#4ecb8d",capability:"#5aa0ff",project:"#b98cff"};
+  var stage=$("univStage"),cv=$("univCv"),ctx=cv.getContext("2d");
+  var G=null,curModel=ROOT,stack=[];
+  var ay=.6,ax=-.32,zoom=1,spin=!RM,sel=null,hov=null,t=0,scr=[];
+  var W=0,H=0,DPR=1,lastW=-1,lastH=-1,placed=false;
+  var focal=620,cam=620;
+  var kindOn={memory:true,capability:true,project:true};
+  function normalize(model){
+    var nodes=model.nodes.map(function(n){
+      return {id:n.id,cls:n.cls,kind:n.kind,label:n.label,sub:n.sub||"",
+        p:(n.pos||[0,0,0]).slice(),fixed:!!n.fixed,color:n.color||"#c9cee6",
+        bind:n.bind||{},prov:n.prov,origin:n.origin,children:n.children||null,r:RSZ[n.cls]||6};
+    });
+    var idx={};nodes.forEach(function(n,i){idx[n.id]=i;});
+    var edges=[];(model.edges||[]).forEach(function(e){
+      if(idx[e.a]!=null&&idx[e.b]!=null)edges.push({ai:idx[e.a],bi:idx[e.b],type:e.type});});
+    // seed growth positions organically around their attach organ (spine is fixed)
+    var gi=0;
+    nodes.forEach(function(n){
+      if(n.cls==="growth"){var organ=null,k;
+        for(k=0;k<edges.length;k++){if(edges[k].type==="attach"&&nodes[edges[k].bi]===n){organ=nodes[edges[k].ai];break;}}
+        if(!organ)organ=nodes[idx["spine:manifest"]]||nodes[0];
+        var a=organ.p,kk=gi++,ang=kk*2.399963,rad=62+(kk%6)*13;
+        n.p=[a[0]+Math.cos(ang)*rad,a[1]+Math.sin(ang)*rad*0.55,a[2]+Math.sin(ang*1.7)*rad];}
+    });
+    return {nodes:nodes,edges:edges,idx:idx};
+  }
+  function load(model){G=normalize(model);}
+  function resetView(){ay=.6;ax=-.32;zoom=1;sel=null;}
+  load(ROOT);
+  function resize(){var r=stage.getBoundingClientRect();W=r.width;H=r.height;DPR=Math.min(devicePixelRatio||1,2);
+    if(W!==lastW||H!==lastH){cv.width=W*DPR;cv.height=H*DPR;ctx.setTransform(DPR,0,0,DPR,0,0);lastW=W;lastH=H;}}
+  function project(p){var cY=Math.cos(ay),sY=Math.sin(ay),cX=Math.cos(ax),sX=Math.sin(ax);
+    var x1=p[0]*cY-p[2]*sY,z1=p[0]*sY+p[2]*cY,y1=p[1],y2=y1*cX-z1*sX,z2=y1*sX+z1*cX,s=focal/(focal+z2+cam);
+    return {x:W/2+x1*s*zoom,y:H/2+y2*s*zoom,z:z2,s:s};}
+  function vis(nd){if(nd.cls==="growth"&&kindOn[nd.kind]===false)return false;return true;}
+  function ecol(type,nb,na,s){if(type==="axis")return hexA("#6b7280",.5*Math.max(.3,s));
+    if(type==="lineage")return hexA("#c9a24a",.5*Math.max(.25,s));
+    return hexA((nb&&nb.color)||(na&&na.color)||"#8890b0",.18*Math.max(.25,s));}
+  function frame(){requestAnimationFrame(frame);resize();if(W<10){return;}
+    if(!placed){layoutPanels();placed=true;}
+    t++;if(spin)ay+=.0016;var bob=RM?0:Math.sin(t*.006)*5;ctx.clearRect(0,0,W,H);
+    var nodes=G.nodes,edges=G.edges,i;
+    for(i=0;i<nodes.length;i++)scr[i]=project([nodes[i].p[0],nodes[i].p[1]+bob,nodes[i].p[2]]);
+    edges.forEach(function(e){var na=nodes[e.ai],nb=nodes[e.bi];if(!vis(na)||!vis(nb))return;var pa=scr[e.ai],pb=scr[e.bi];
+      ctx.strokeStyle=ecol(e.type,nb,na,(pa.s+pb.s)/2);ctx.lineWidth=1;
+      if(e.type==="lineage")ctx.setLineDash([4,4]);
+      ctx.beginPath();ctx.moveTo(pa.x,pa.y);ctx.lineTo(pb.x,pb.y);ctx.stroke();ctx.setLineDash([]);});
+    var order=[];for(i=0;i<nodes.length;i++)if(vis(nodes[i]))order.push(i);
+    order.sort(function(a,b){return scr[b].z-scr[a].z;});
+    order.forEach(function(i){var nd=nodes[i],p=scr[i],col=nd.color||"#c9cee6",r=nd.r*p.s*zoom;if(r<1)r=1;
+      var depth=Math.max(.35,Math.min(1,(p.s-.55)/.9)),hi=(hov===i||sel===i);
+      var amb=(nd.cls==="commons")?.5:1,gR=r*(nd.cls==="spine"?3.4:nd.cls==="commons"?5:3);
+      var g=ctx.createRadialGradient(p.x,p.y,0,p.x,p.y,gR);g.addColorStop(0,hexA(col,.5*depth*amb));g.addColorStop(1,hexA(col,0));
+      ctx.fillStyle=g;ctx.beginPath();ctx.arc(p.x,p.y,gR,0,7);ctx.fill();
+      ctx.fillStyle=hexA(col,(.85*depth+.15)*amb);ctx.beginPath();ctx.arc(p.x,p.y,r,0,7);ctx.fill();
+      if(nd.prov==="from-commons"){ctx.strokeStyle=hexA("#c9a24a",.85*depth+.1);ctx.lineWidth=1.4;ctx.setLineDash([3,3]);
+        ctx.beginPath();ctx.arc(p.x,p.y,r+3.5,0,7);ctx.stroke();ctx.setLineDash([]);}
+      if(hi){ctx.strokeStyle=hexA("#ffffff",.9);ctx.lineWidth=1.5;ctx.beginPath();ctx.arc(p.x,p.y,r+7,0,7);ctx.stroke();}
+      if(nd.cls!=="growth"||hi){ctx.font=(nd.cls==="spine"?"600 12px ":"11px ")+"'JetBrains Mono',Consolas,monospace";
+        ctx.fillStyle=hexA(nd.cls==="spine"?"#e8eaf2":"#d6dbf0",Math.max(.5,depth));ctx.textAlign="center";ctx.fillText(nd.label,p.x,p.y-r-8);}
+      p._r=r;});
+  }
+  requestAnimationFrame(frame);
+
+  var drag=false,mv=0,lx=0,ly=0;
+  cv.addEventListener("pointerdown",function(e){drag=true;mv=0;lx=e.clientX;ly=e.clientY;cv.classList.add("grab");cv.setPointerCapture(e.pointerId);});
+  cv.addEventListener("pointermove",function(e){var rc=cv.getBoundingClientRect();
+    if(drag){var dx=e.clientX-lx,dy=e.clientY-ly;lx=e.clientX;ly=e.clientY;mv+=Math.abs(dx)+Math.abs(dy);ay+=dx*.005;ax+=dy*.005;ax=Math.max(-1.35,Math.min(1.35,ax));}
+    else{hov=pick(e.clientX-rc.left,e.clientY-rc.top);cv.style.cursor=(hov!=null)?"pointer":"grab";}});
+  cv.addEventListener("pointerup",function(e){drag=false;cv.classList.remove("grab");var rc=cv.getBoundingClientRect();
+    if(mv<6){var i=pick(e.clientX-rc.left,e.clientY-rc.top);
+      if(i!=null){var nd=G.nodes[i];if(nd.kind==="project"&&nd.children){stack.push(curModel);curModel=nd.children;load(curModel);resetView();refreshPanels();return;}selectNode(i);}
+      else showOverview();}});
+  cv.addEventListener("wheel",function(e){e.preventDefault();zoom*=(1-e.deltaY*.0012);zoom=Math.max(.55,Math.min(2.6,zoom));},{passive:false});
+  function pick(mx,my){var best=null,bd=1e9;for(var i=0;i<G.nodes.length;i++){var p=scr[i];if(!p||!vis(G.nodes[i]))continue;var d=Math.sqrt((p.x-mx)*(p.x-mx)+(p.y-my)*(p.y-my)),hit=(p._r||3)+9;if(d<hit&&d<bd){bd=d;best=i;}}return best;}
+
+  function esc(s){return (s+"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");}
+  function bindStr(b){if(!b)return "";var k=b.file||b.repo||b.remote||b.entry;return k?(""+k):"";}
+  function cnt(fn){return G.nodes.filter(fn).length;}
+  function fillControls(){
+    var h="";
+    if(stack.length)h+='<button class="univ-btn on" data-a="back">&#8249; Back to parent</button>';
+    h+='<button class="univ-btn'+(spin?" on":"")+'" data-a="spin">Spin</button>';
+    h+='<button class="univ-btn" data-a="reset">Reset view</button>';
+    $("univControlsB").innerHTML=h;
+  }
+  function fillLegend(){
+    var rows=[["spine","Spine (fixed)","#6b7280",null],["memory","Memory","#4ecb8d","memory"],
+      ["capability","Capabilities","#5aa0ff","capability"],["project","Projects","#b98cff","project"],
+      ["commons","Commons","#c9a24a",null]];
+    var h="";
+    rows.forEach(function(r){
+      var c=(r[3]==null)?cnt(function(n){return r[0]==="spine"?n.cls==="spine":n.cls==="commons";}):cnt(function(n){return n.kind===r[3];});
+      var off=(r[3]&&kindOn[r[3]]===false)?" off":"",dl=r[3]?(' data-k="'+r[3]+'"'):"";
+      h+='<div class="univ-lay'+off+'"'+dl+' style="color:'+r[2]+'"><span class="sw" style="background:'+r[2]+'"></span><span style="color:var(--dim)">'+r[1]+'</span><span class="ct">'+c+'</span></div>';});
+    h+='<div class="univ-note">Spine is identical in every AI OS. Growth is yours. A gold dashed ring + thread marks what came from the Commons.</div>';
+    $("univLegendB").innerHTML=h;
+    var lb=$("univLegendB"),els=lb.querySelectorAll(".univ-lay[data-k]"),i;
+    for(i=0;i<els.length;i++){(function(el){el.onclick=function(){var k=el.getAttribute("data-k");kindOn[k]=!kindOn[k];el.classList.toggle("off",!kindOn[k]);};})(els[i]);}
+  }
+  function row(k,v){return '<div class="univ-row"><span class="k">'+esc(k)+'</span><span class="v">'+esc(v)+'</span></div>';}
+  function showOverview(){sel=null;
+    var scope=stack.length?"This project":"This AI OS";
+    var h='<div class="univ-sub">'+scope+'</div>'+row("Spine organs",cnt(function(n){return n.cls==="spine";}))+
+      row("Memory entries",cnt(function(n){return n.kind==="memory";}))+row("Capabilities",cnt(function(n){return n.kind==="capability";}))+
+      row("Projects",cnt(function(n){return n.kind==="project";}))+
+      '<div class="univ-note">The spine is fixed and identical everywhere. Click a spine organ to see the file it binds to; click a project to drill into its own brain.</div>';
+    $("univInspectB").innerHTML=h;
+  }
+  function selectNode(i){sel=i;var nd=G.nodes[i];
+    var lab=nd.cls==="spine"?"Spine":nd.cls==="commons"?"Commons":(nd.kind.charAt(0).toUpperCase()+nd.kind.slice(1));
+    var h='<div class="univ-dcat"><span class="sw" style="background:'+nd.color+'"></span>'+esc(lab)+(nd.fixed?" &#183; fixed":"")+'</div>';
+    h+='<div class="univ-dname">'+esc(nd.label)+'</div>';
+    if(nd.sub)h+='<div class="univ-note" style="margin:2px 0 8px">'+esc(nd.sub)+'</div>';
+    var b=bindStr(nd.bind);if(b)h+='<div class="univ-row"><span class="k">binds</span><span class="v" style="font-size:11px">'+esc(b)+'</span></div>';
+    if(nd.origin)h+='<div class="univ-row"><span class="k">lineage</span><span class="v" style="color:#c9a24a">from the Commons</span></div>';
+    if(nd.kind==="project"&&nd.children)h+='<div class="univ-note" style="margin-top:8px">Click this node in the map to drill into its brain.</div>';
+    $("univInspectB").innerHTML=h;
+  }
+  function fillStats(){
+    var chips=[["Spine",cnt(function(n){return n.cls==="spine";})],["Memory",cnt(function(n){return n.kind==="memory";})],
+      ["Caps",cnt(function(n){return n.kind==="capability";})],["Projects",cnt(function(n){return n.kind==="project";})]];
+    $("univStatsB").innerHTML='<div class="univ-chips">'+chips.map(function(c){return '<div class="univ-chip"><span class="n">'+c[1]+'</span><span class="l">'+c[0]+'</span></div>';}).join("")+'</div>';
+  }
+  function refreshPanels(){fillControls();fillLegend();showOverview();fillStats();}
+
+  // controls delegation
+  $("univControlsB").addEventListener("click",function(e){var b=e.target.closest("button");if(!b)return;var a=b.dataset.a;
+    if(a==="back"){if(stack.length){curModel=stack.pop();load(curModel);resetView();refreshPanels();}}
+    else if(a==="spin"){spin=!spin;b.classList.toggle("on",spin);}
+    else if(a==="reset"){resetView();}});
+
+  // floating panels: drag, collapse, close, dock toggle
+  function panels(){return ["univControls","univLegend","univInspect","univStats"];}
+  function layoutPanels(){var pad=12,rw=222;
+    place2("univControls",pad,46);place2("univLegend",pad,Math.min(H-176,262));
+    place2("univInspect",Math.max(pad,W-rw),46);place2("univStats",Math.max(pad,W-rw),Math.max(120,H-132));}
+  function place2(id,x,y){var el=$(id);el.style.left=x+"px";el.style.top=y+"px";}
+  function startDrag(head,pan){head.addEventListener("pointerdown",function(e){if(e.target.closest("button"))return;
+    var r=pan.getBoundingClientRect(),sr=stage.getBoundingClientRect(),ox=e.clientX-r.left,oy=e.clientY-r.top;
+    head.setPointerCapture(e.pointerId);
+    function mm(ev){var x=ev.clientX-sr.left-ox,y=ev.clientY-sr.top-oy;
+      x=Math.max(0,Math.min(sr.width-r.width,x));y=Math.max(0,Math.min(sr.height-r.height,y));pan.style.left=x+"px";pan.style.top=y+"px";}
+    function mu(){head.releasePointerCapture(e.pointerId);head.removeEventListener("pointermove",mm);head.removeEventListener("pointerup",mu);}
+    head.addEventListener("pointermove",mm);head.addEventListener("pointerup",mu);});}
+  panels().forEach(function(id){var pan=$(id),head=pan.querySelector(".univ-pan-head");startDrag(head,pan);
+    head.addEventListener("click",function(e){var b=e.target.closest("button");if(!b)return;
+      if(b.dataset.act==="collapse"){pan.classList.toggle("collapsed");b.innerHTML=pan.classList.contains("collapsed")?"&#9656;":"&#9662;";}
+      else if(b.dataset.act==="close"){pan.classList.add("hidden");dockBtn(id).classList.add("off");}});});
+  function dockBtn(id){return $("univDock").querySelector('button[data-p="'+id+'"]');}
+  $("univDock").addEventListener("click",function(e){var b=e.target.closest("button");if(!b)return;var pan=$(b.dataset.p);
+    var hidden=pan.classList.toggle("hidden");b.classList.toggle("off",hidden);});
+
+  refreshPanels();
+})();
+</script>
+'@)
+}
+
+function New-UsageTimeframesHtml {
+    # Additive "Usage over time" chart: a granularity toggle over horizontal
+    # stacked bars (one per period), each segmented by model share. Bar length =
+    # total output tokens (scaled to the busiest bucket in that frame).
+    param($Buckets)
+    if ($null -eq $Buckets -or @($Buckets.frames).Count -eq 0) { return '' }
+    $hasAny = $false
+    foreach ($f in @($Buckets.frames)) { if (@($f.bars).Count -gt 0) { $hasAny = $true; break } }
+    if (-not $hasAny) { return '' }
+
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.AppendLine('<div class="section-title">Usage over time</div>')
+    [void]$sb.AppendLine('<div class="uf" id="usage-frames">')
+
+    [void]$sb.AppendLine('<div class="uf-legend">')
+    foreach ($m in @($Buckets.models)) {
+        [void]$sb.AppendLine(('<span class="uf-key"><span class="uf-dot" style="background:{0}"></span>{1}</span>' -f $m.color, (Get-HtmlEscaped $m.label)))
+    }
+    [void]$sb.AppendLine('</div>')
+
+    [void]$sb.AppendLine('<div class="uf-toggle" role="tablist">')
+    $first = $true
+    foreach ($f in @($Buckets.frames)) {
+        $on = ''; if ($first) { $on = ' on' }; $first = $false
+        [void]$sb.AppendLine(('<button class="uf-tab{0}" data-frame="{1}">{2}</button>' -f $on, $f.id, (Get-HtmlEscaped $f.label)))
+    }
+    [void]$sb.AppendLine('</div>')
+
+    $first = $true
+    foreach ($f in @($Buckets.frames)) {
+        $on = ''; if ($first) { $on = ' on' }; $first = $false
+        [void]$sb.AppendLine(('<div class="uf-frame{0}" id="uf-{1}">' -f $on, $f.id))
+        $bars = @($f.bars)
+        if ($bars.Count -eq 0) {
+            [void]$sb.AppendLine('<div class="uf-empty">no usage recorded in this range</div>')
+        } else {
+            $max = [long]0
+            foreach ($b in $bars) { if ([long]$b.total -gt $max) { $max = [long]$b.total } }
+            if ($max -le 0) { $max = 1 }
+            foreach ($b in $bars) {
+                $w = [math]::Round([long]$b.total / [double]$max * 100, 2)
+                [void]$sb.AppendLine('<div class="uf-bar">')
+                [void]$sb.AppendLine(('<span class="uf-lab">{0}</span>' -f (Get-HtmlEscaped $b.label)))
+                [void]$sb.AppendLine(('<span class="uf-track"><span class="uf-fill" style="width:{0}%">' -f $w))
+                foreach ($s in @($b.segs)) {
+                    $tip = ('{0} - {1}% ({2})' -f $s.label, $s.pct, (Format-TokenCount $s.out))
+                    [void]$sb.AppendLine(('<span class="uf-seg" style="width:{0}%;background:{1}" title="{2}"></span>' -f $s.pct, $s.color, (Get-HtmlEscaped $tip)))
+                }
+                [void]$sb.AppendLine('</span></span>')
+                [void]$sb.AppendLine(('<span class="uf-tot">{0}</span>' -f (Format-TokenCount $b.total)))
+                [void]$sb.AppendLine('</div>')
+            }
+        }
+        [void]$sb.AppendLine('</div>')
+    }
+    [void]$sb.AppendLine('<div class="usage-note">bar length = total output tokens in the period (scaled to the busiest); each colour is one model&#39;s share.</div>')
+    [void]$sb.AppendLine('<script>(function(){var uf=document.getElementById(''usage-frames'');if(!uf)return;uf.querySelector(''.uf-toggle'').addEventListener(''click'',function(e){var b=e.target.closest(''button'');if(!b)return;var id=b.dataset.frame,i;var t=uf.querySelectorAll(''.uf-tab'');for(i=0;i<t.length;i++)t[i].classList.toggle(''on'',t[i].dataset.frame===id);var fr=uf.querySelectorAll(''.uf-frame'');for(i=0;i<fr.length;i++)fr[i].classList.toggle(''on'',fr[i].id===''uf-''+id);});})();</script>')
+    [void]$sb.AppendLine('</div>')
     return $sb.ToString()
 }

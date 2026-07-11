@@ -19,6 +19,8 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'lib\Tokens.ps1')
 . (Join-Path $PSScriptRoot 'lib\Research.ps1')
 . (Join-Path $PSScriptRoot 'lib\Render.ps1')
+. (Join-Path $PSScriptRoot 'lib\Brain.ps1')
+. (Join-Path $PSScriptRoot 'lib\BrainFonts.ps1')
 
 if ([string]::IsNullOrEmpty($OutputPath)) {
     $OutputPath = Join-Path $PSScriptRoot 'dashboard.html'
@@ -119,8 +121,31 @@ foreach ($p in $partialSorted) { $sorted.Add($p) }
 foreach ($p in @($projects | Where-Object { $_.Tier -eq 'Misc' })) { $sorted.Add($p) }
 
 $globalTokenStats = $null
+$usageTimeframes = $null
 if ($null -ne $tokenByProject) {
-    try { $globalTokenStats = ConvertTo-TokenStats -Days (Merge-TokenDays -Sources @($tokenByProject.Values)) }
+    try {
+        $mergedDays = Merge-TokenDays -Sources @($tokenByProject.Values)
+        $globalTokenStats = ConvertTo-TokenStats -Days $mergedDays
+        # recent minute-precision parse (last 24h) for the hourly/minute frames
+        $recentMins = @{}
+        $sinceMin = (Get-Date).AddHours(-24)
+        foreach ($pd in $projectDirs) {
+            Get-ChildItem -LiteralPath $pd.FullName -Filter *.jsonl -ErrorAction SilentlyContinue |
+                Where-Object { $_.LastWriteTime -ge $sinceMin } | ForEach-Object {
+                    try {
+                        $m = Read-TranscriptTokenMinutes -Path $_.FullName -Since $sinceMin
+                        foreach ($k in @($m.Keys)) {
+                            if (-not $recentMins.ContainsKey($k)) { $recentMins[$k] = @{} }
+                            foreach ($mm in @($m[$k].Keys)) {
+                                if (-not $recentMins[$k].ContainsKey($mm)) { $recentMins[$k][$mm] = @{ Out = [long]0 } }
+                                $recentMins[$k][$mm].Out += [long]$m[$k][$mm].Out
+                            }
+                        }
+                    } catch { }
+                }
+        }
+        $usageTimeframes = Get-TokenBuckets -Days $mergedDays -Minutes $recentMins
+    }
     catch { $degraded++ }
 }
 
@@ -132,6 +157,7 @@ $model = [pscustomobject]@{
     Projects         = $sorted.ToArray()
     GlobalInventory  = $globalInventory
     GlobalTokenStats = $globalTokenStats
+    UsageTimeframes  = $usageTimeframes
     DegradedCount    = $degraded
     Research         = $research
 }
